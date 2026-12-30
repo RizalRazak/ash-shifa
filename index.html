@@ -28,7 +28,7 @@ thead,td:nth-child(2),td:nth-child(6){display:none}table,tbody{display:block}tr{
 <select id="track" aria-label="Episod"></select><h2 id="heading"></h2>
 <div id="pages"></div>
 <audio controls preload="metadata" id="sound"></audio>
-<div id="controls"><button id="prev">← Sebelumnya</button><button id="next">Seterusnya →</button><label><input type="checkbox" id="syncbox" checked> Ikut bacaan</label><a download id="mp3">Muat turun MP3</a></div>
+<div id="controls"><button id="prev">← Sebelumnya</button><button id="next">Seterusnya →</button><label><input type="checkbox" id="syncbox" checked> Ikut bacaan</label><label><input type="checkbox" id="continuous" checked> Main episod seterusnya secara automatik</label><a download id="mp3">Muat turun MP3</a></div>
 <small id="tip">Pilih perkataan untuk melompat ke bahagian itu. Kedudukan terakhir disimpan dalam pelayar ini jika dibenarkan.</small>
 <div id="scriptbox" tabindex="0" aria-label="Teks bacaan"></div>
 </section>
@@ -52,7 +52,24 @@ function paint(force=false){
  }}
 function jump(i){audio.currentTime=words[i][0];paint(true)}
 function savepos(){try{if(id&&audio.currentTime>0)localStorage['shifa.play.'+id]=audio.ended?0:audio.currentTime}catch{}}
-function load(k){
+const auto=el('continuous'),session=navigator.mediaSession
+try{auto.checked=localStorage.shifaAuto!=='off'}catch{}
+auto.onchange=()=>{try{localStorage.shifaAuto=auto.checked?'on':'off'}catch{}}
+try{navigator.audioSession.type='playback'}catch{}
+const hint=el('tip').textContent
+function play(){
+ const current=id
+ audio.play().catch(e=>{if(id===current&&e.name!=='AbortError')el('tip').textContent='Tekan butang main untuk meneruskan bacaan.'})
+}
+function step(delta,advance=false){
+ const k=keys[keys.indexOf(id)+delta]
+ if(!k)return
+ const resume=advance||!audio.paused
+ load(k,advance)
+ if(resume)play()
+ try{history.replaceState(null,'','#reader'+pad(k))}catch{}
+}
+function load(k,fresh=false){
  if(!library[k]||id===k)return
  savepos();audio.pause();cancelAnimationFrame(frame);id=k;picker.value=k
  const item=library[k];words=item.words;last=-1;nodes=[];buttons=[]
@@ -67,8 +84,13 @@ function load(k){
  for(let [page,i] of item.pages){
  let b=document.createElement('button');b.textContent='Halaman '+page+' · '+time(words[i][0]);b.onclick=()=>jump(i);el('pages').append(b);buttons.push([b,i])
  }
- audio.src=item.file;el('mp3').href=item.file
- audio.onloadedmetadata=()=>{try{let t=+localStorage['shifa.play.'+k];if(!audio.currentTime&&t>0&&t<audio.duration-1)audio.currentTime=t}catch{}paint(true)}
+ el('tip').textContent=hint
+ const speed=audio.playbackRate
+ audio.defaultPlaybackRate=speed
+ audio.src=item.file;audio.playbackRate=speed
+ try{session.metadata=new MediaMetadata({title:pad(k)+' · '+item.title,artist:'Ijam',album:'As-Shifa · Qadi ‘Iyad'})}catch{}
+ el('mp3').href=item.file
+ audio.onloadedmetadata=()=>{try{let t=+localStorage['shifa.play.'+k];if(!fresh&&!audio.currentTime&&t>0&&t<audio.duration-1)audio.currentTime=t}catch{}paint(true)}
  paint(true)
 }
 function tick(){paint();if(!audio.paused)frame=requestAnimationFrame(tick)}
@@ -76,14 +98,22 @@ audio.onplaying=()=>{try{localStorage.shifaLatest=id}catch{}cancelAnimationFrame
 audio.onpause=()=>{cancelAnimationFrame(frame);savepos()}
 audio.ontimeupdate=()=>{paint();savepos()}
 audio.onseeked=()=>paint(true)
-audio.onerror=()=>el('tip').textContent='Pastikan fail MP3 berada dalam folder yang sama dengan indeks.'
+audio.onerror=()=>el('tip').textContent='Audio gagal dimuatkan. Semak sambungan internet dan cuba lagi.'
+audio.onended=()=>{savepos();if(auto.checked&&id!==keys.at(-1))step(1,true)}
+if(session){
+ const seek=t=>{if(Number.isFinite(t)&&Number.isFinite(audio.duration))audio.currentTime=Math.max(0,Math.min(t,audio.duration))}
+ for(const [action,handler] of Object.entries({play,pause:()=>audio.pause(),nexttrack:()=>step(1),previoustrack:()=>step(-1),seekto:e=>seek(e.seekTime),seekforward:e=>seek(audio.currentTime+(e.seekOffset||15)),seekbackward:e=>seek(audio.currentTime-(e.seekOffset||15))})){
+ try{session.setActionHandler(action,handler)}catch{}
+ }
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)savepos();else paint(true)})
 el('syncbox').onchange=()=>{if(el('syncbox').checked)paint(true)}
 function lastPlayed(){try{return localStorage.shifaLatest||'1'}catch{return '1'}}
 function route(){let k=!location.hash&&library[1]?lastPlayed():String(Number(location.hash.replace('#reader',''))||2);if(!library[k])k='5';load(k);if(location.hash.startsWith('#reader'))el('studio').scrollIntoView()}
 function go(k){history.replaceState(null,'','#reader'+pad(k));route()}
 picker.onchange=()=>go(picker.value)
-el('prev').onclick=()=>go(keys[keys.indexOf(id)-1])
-el('next').onclick=()=>go(keys[keys.indexOf(id)+1])
+el('prev').onclick=()=>step(-1)
+el('next').onclick=()=>step(1)
 window.addEventListener('hashchange',route)
 window.addEventListener('pagehide',savepos)
 document.addEventListener('click',e=>{if(e.target.hash?.startsWith('#reader')){e.preventDefault();go(String(Number(e.target.hash.slice(7))))}})
